@@ -1,0 +1,6 @@
+Package {
+    name: "versification"
+    version: "0.1.0"
+    entry: "versification.tool.main"
+    toolchain: "0.0.24"
+}
