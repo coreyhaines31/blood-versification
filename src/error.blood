@@ -1,0 +1,37 @@
+namespace versification
+
+/// Why a book name, reference or system name could not be read or mapped.
+pub enum Error {
+    /// No book matches the name.
+    UnknownBook { input: str }
+    /// The abbreviation matches more than one book.
+    AmbiguousBook { input: str, candidates: str }
+    /// The chapter and verse part could not be read, or names a verse the system lacks.
+    BadReference { input: str, reason: str }
+    /// No versification system has this name.
+    UnknownSystem { input: str }
+    /// The system does not number this book, such as the New Testament in `hebrew`.
+    NotInSystem { reference: str, system: str }
+}
+
+/// A short, stable identifier for the error, used in JSON output.
+pub fn Error.code(e: Error) -> str {
+    match e {
+        .UnknownBook { .. } => "unknown_book",
+        .AmbiguousBook { .. } => "ambiguous_book",
+        .BadReference { .. } => "bad_reference",
+        .UnknownSystem { .. } => "unknown_system",
+        .NotInSystem { .. } => "not_in_system",
+    }
+}
+
+/// A one-line message for people.
+pub fn Error.message(e: Error) -> str {
+    match e {
+        .UnknownBook { input } => "unknown book \"$input\"",
+        .AmbiguousBook { input, candidates } => "ambiguous book \"$input\": could be $candidates",
+        .BadReference { input, reason } => "bad reference \"$input\": $reason",
+        .UnknownSystem { input } => "unknown system \"$input\" (try eng, hebrew, lxx, vulgate or byz)",
+        .NotInSystem { reference, system } => "$reference is not numbered in the $system system",
+    }
+}

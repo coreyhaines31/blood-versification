@@ -1,0 +1,133 @@
+namespace versification
+
+/// A chapter and verse.
+@derive(Copy, Eq, Ord, Show, std.Json)
+pub struct Loc {
+    pub chapter: u64
+    pub verse: u64
+}
+
+/// One verse or an inclusive range of verses in one book, as written. An `end.verse` of 0
+/// means "through the end of chapter `end.chapter`", as in `"Joel 3"` or `"Gen 1-2"`; it is
+/// filled in when the reference is resolved in a system.
+@derive(Copy, Eq, Show)
+pub struct Reference {
+    pub book: Book
+    pub start: Loc
+    pub end: Loc
+}
+
+/// The largest chapter or verse number the parser accepts.
+const MAX_NUMBER: u64 = 999
+
+/// Reads a reference: a book name or abbreviation, then `C`, `C:V`, `C:V-W`, `C:V-D:W` or
+/// `C-D`. A period also separates chapter and verse (`"Ps 51.1"`), and an en dash works as a
+/// hyphen. In one-chapter books (Obadiah, Philemon, 2 and 3 John, Jude) a lone number is a
+/// verse: `"Jude 3"` is Jude 1:3.
+pub fn parse_reference(input: str) -> Reference fails { Error } {
+    let text = input.replace("\u{2013}", "-").trim()
+    // The book name runs to the first digit that follows a letter.
+    let split = text.len()
+    let seen_letter = false
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if std.text.is_ascii_alpha(c) {
+            seen_letter = true
+        } else if seen_letter && c >= '0' && c <= '9' {
+            split = i
+            break
+        }
+    }
+    if !seen_letter {
+        fail Error.BadReference { input: input.clone(), reason: "it does not start with a book name" }
+    }
+    let book = parse_book(text[0..split].trim())?
+    if split == text.len() {
+        fail Error.BadReference { input: input.clone(), reason: "it has no chapter number" }
+    }
+    let spec = text[split..].clone()
+    // Tokens: `n` for a number, `:` for a chapter-verse separator and `-` for a range.
+    let shape = ""
+    let nums: Vec<u64> = []
+    let i: u64 = 0
+    while i < spec.len() {
+        let c = spec.byte(i)
+        if c >= '0' && c <= '9' {
+            let n: u64 = 0
+            while i < spec.len() && spec.byte(i) >= '0' && spec.byte(i) <= '9' {
+                if n > MAX_NUMBER {
+                    fail Error.BadReference { input: input.clone(), reason: "a number is too large" }
+                }
+                n = n * 10 + (spec.byte(i) - '0').to_u64()
+                i += 1
+            }
+            if n == 0 || n > MAX_NUMBER {
+                fail Error.BadReference { input: input.clone(), reason: "chapter and verse numbers start at 1 and stay under 1000" }
+            }
+            nums.push(n)
+            shape.push("n")
+        } else if c == ':' || c == '.' {
+            shape.push(":")
+            i += 1
+        } else if c == '-' {
+            shape.push("-")
+            i += 1
+        } else if c == ' ' {
+            i += 1
+        } else {
+            fail Error.BadReference { input: input.clone(), reason: "unexpected character after the book name" }
+        }
+    }
+    let one_chapter = book.osis() == "Obad" || book.osis() == "Phlm" || book.osis() == "2John" || book.osis() == "3John" || book.osis() == "Jude"
+    let start = Loc { chapter: 0, verse: 0 }
+    let end = Loc { chapter: 0, verse: 0 }
+    if shape == "n" {
+        if one_chapter {
+            start = Loc { chapter: 1, verse: nums[0] }
+            end = start
+        } else {
+            start = Loc { chapter: nums[0], verse: 1 }
+            end = Loc { chapter: nums[0], verse: 0 }
+        }
+    } else if shape == "n-n" {
+        if one_chapter {
+            start = Loc { chapter: 1, verse: nums[0] }
+            end = Loc { chapter: 1, verse: nums[1] }
+        } else {
+            start = Loc { chapter: nums[0], verse: 1 }
+            end = Loc { chapter: nums[1], verse: 0 }
+        }
+    } else if shape == "n:n" {
+        start = Loc { chapter: nums[0], verse: nums[1] }
+        end = start
+    } else if shape == "n:n-n" {
+        start = Loc { chapter: nums[0], verse: nums[1] }
+        end = Loc { chapter: nums[0], verse: nums[2] }
+    } else if shape == "n:n-n:n" {
+        start = Loc { chapter: nums[0], verse: nums[1] }
+        end = Loc { chapter: nums[2], verse: nums[3] }
+    } else {
+        fail Error.BadReference { input: input.clone(), reason: "expected C, C:V, C:V-W, C:V-D:W or C-D after the book name" }
+    }
+    if end.chapter < start.chapter || (end.chapter == start.chapter && end.verse != 0 && end.verse < start.verse) {
+        fail Error.BadReference { input: input.clone(), reason: "the range ends before it starts" }
+    }
+    Reference { book, start, end }
+}
+
+/// Writes a resolved range (no open end): `"Ps 51:1"`, `"Ps 51:1-3"`, `"Joel 2:28-3:5"`.
+pub fn format_range(book: Book, start: Loc, end: Loc) -> str {
+    let name = book.short_name()
+    if start == end {
+        "$name ${start.chapter}:${start.verse}"
+    } else if start.chapter == end.chapter {
+        "$name ${start.chapter}:${start.verse}-${end.verse}"
+    } else {
+        "$name ${start.chapter}:${start.verse}-${end.chapter}:${end.verse}"
+    }
+}
+
+/// Writes a verse span within one chapter, without the book: `"51:3"` or `"51:3-5"`.
+pub fn format_verses(chapter: u64, first: u64, last: u64) -> str {
+    if first == last { "$chapter:$first" } else { "$chapter:$first-$last" }
+}

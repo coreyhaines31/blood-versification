@@ -1,0 +1,80 @@
+namespace versification
+
+/// Maps every verse of `a` to `b` and back. Returns the first few problems: a target verse
+/// that `b` does not have, or a verse that does not come back to itself.
+priv fn round_trip_problems(a: versification.System, b: versification.System) -> Vec<str> {
+    let t = versification.Table.new()
+    let problems: Vec<str> = []
+    for book in versification.Book.all() {
+        if a.covers(book) && b.covers(book) {
+            for c in 1..=t.chapter_count(a, book) {
+                for v in 1..=t.verse_count(a, book, c) {
+                    let at = versification.Loc { chapter: c, verse: v }
+                    for h in t.map_verse(book, at, a, b) {
+                        if h.at is .Some(d) {
+                            if !t.exists(b, book, d) {
+                                problems.push("${a.id()} ${book.osis()} $c:$v -> ${b.id()} ${d.chapter}:${d.verse}, which ${b.id()} lacks")
+                            }
+                            let back = false
+                            for g in t.map_verse(book, d, b, a) {
+                                if g.at is .Some(e) && e == at {
+                                    back = true
+                                }
+                            }
+                            if !back {
+                                problems.push("${a.id()} ${book.osis()} $c:$v -> ${b.id()} ${d.chapter}:${d.verse} does not map back")
+                            }
+                        }
+                    }
+                    if problems.len() >= 5 {
+                        return problems
+                    }
+                }
+            }
+        }
+    }
+    problems
+}
+
+test "every English verse round-trips through Hebrew" {
+    let p = round_trip_problems(versification.System.Eng, versification.System.Hebrew)
+    assert std.text.join(p, "\n") == ""
+}
+
+test "every Hebrew verse round-trips through English" {
+    let p = round_trip_problems(versification.System.Hebrew, versification.System.Eng)
+    assert std.text.join(p, "\n") == ""
+}
+
+test "every Septuagint verse round-trips through English and Hebrew" {
+    assert std.text.join(round_trip_problems(versification.System.Lxx, versification.System.Eng), "\n") == ""
+    assert std.text.join(round_trip_problems(versification.System.Eng, versification.System.Lxx), "\n") == ""
+    assert std.text.join(round_trip_problems(versification.System.Lxx, versification.System.Hebrew), "\n") == ""
+}
+
+test "every Vulgate verse round-trips through English and the Septuagint" {
+    assert std.text.join(round_trip_problems(versification.System.Vulgate, versification.System.Eng), "\n") == ""
+    assert std.text.join(round_trip_problems(versification.System.Eng, versification.System.Vulgate), "\n") == ""
+    assert std.text.join(round_trip_problems(versification.System.Vulgate, versification.System.Lxx), "\n") == ""
+    assert std.text.join(round_trip_problems(versification.System.Hebrew, versification.System.Vulgate), "\n") == ""
+}
+
+test "every Byzantine verse round-trips through English" {
+    assert std.text.join(round_trip_problems(versification.System.Byz, versification.System.Eng), "\n") == ""
+    assert std.text.join(round_trip_problems(versification.System.Eng, versification.System.Byz), "\n") == ""
+}
+
+test "English totals match the KJV" {
+    let t = versification.Table.new()
+    let chapters: u64 = 0
+    let verses: u64 = 0
+    for book in versification.Book.all() {
+        let n = t.chapter_count(versification.System.Eng, book)
+        chapters += n
+        for c in 1..=n {
+            verses += t.verse_count(versification.System.Eng, book, c)
+        }
+    }
+    assert chapters == 1189
+    assert verses == 31102
+}

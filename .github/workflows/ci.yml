@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install the pinned Blood toolchain
+        run: |
+          ver=$(sed -n 's/^[[:space:]]*toolchain:[[:space:]]*"\([^"]*\)".*/\1/p' package.blood)
+          test -n "$ver"
+          echo "Blood $ver (from package.blood)"
+          curl -fsSLO "https://raw.githubusercontent.com/anomalyco/blood/v$ver/tools/install/install.sh"
+          sh install.sh --version "$ver"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - run: blood --version
+      - run: clang --version
+      - run: blood pkg fetch
+      - run: blood check
+      - run: blood test
+      - run: blood build -o versify
+      - name: CLI smoke test
+        run: sh tools/smoke.sh ./versify

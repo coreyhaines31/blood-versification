@@ -1,0 +1,306 @@
+namespace versification
+
+/// Where one verse lands in another system: `at` is `.None` when it has no equivalent there.
+pub struct Hit {
+    pub at: Option<Loc>
+    /// The two verses overlap only in part (a verse was split or joined).
+    pub partial: bool
+    /// Editions disagree, or this book's numbering is not fully encoded.
+    pub uncertain: bool
+    pub notes: Vec<str>
+}
+
+/// The versification rules, ready to answer questions. Build one with `Table.new()` and reuse it.
+pub struct Table {
+    rules: Vec<Rule>
+}
+
+/// Loads every built-in rule.
+pub fn Table.new() -> Table {
+    Table { rules: all_rules() }
+}
+
+/// The rules that define `system` against its parent for `book`.
+pub fn Table.rules_for(t: Table, system: System, book: Book) -> Vec<Rule> {
+    let out: Vec<Rule> = []
+    for r in t.rules {
+        if r.system == system && r.book == book {
+            out.push(r.clone())
+        }
+    }
+    out
+}
+
+priv fn eng_chapters(book: Book) -> u64 {
+    versification.data.ENG_CHAPTERS[book.id - 1].to_u64()
+}
+
+priv fn eng_verses(book: Book, chapter: u64) -> u64 {
+    if chapter == 0 || chapter > eng_chapters(book) {
+        return 0
+    }
+    let first = versification.data.ENG_FIRST[book.id - 1].to_u64()
+    versification.data.ENG_VERSES[first + chapter - 1].to_u64()
+}
+
+/// True when parent verse `c:v` (known to exist in the parent) lies in span `s`.
+priv fn in_parent_span(s: Span, c: u64, v: u64) -> bool {
+    if c < s.chapter || c > s.chapter_end {
+        false
+    } else if s.chapter != s.chapter_end {
+        true
+    } else {
+        v >= s.first && (s.last == 0 || v <= s.last)
+    }
+}
+
+/// True when `c:v` lies in an explicit span (one chapter, `last` set).
+priv fn in_closed_span(s: Span, c: u64, v: u64) -> bool {
+    c >= s.chapter && c <= s.chapter_end && v >= s.first && v <= s.last
+}
+
+/// The child verse a `Shift` rule gives parent verse `c:v`, if the rule covers it.
+priv fn shift_down(r: Rule, c: u64, v: u64) -> Option<Loc> {
+    if !in_parent_span(r.parent, c, v) {
+        return .None
+    }
+    if r.parent.chapter != r.parent.chapter_end {
+        return .Some(Loc { chapter: r.child.chapter + c - r.parent.chapter, verse: v })
+    }
+    .Some(Loc { chapter: r.child.chapter, verse: r.child.first + v - r.parent.first })
+}
+
+/// The parent verse a `Shift` rule gives child verse `c:v`, if the rule covers it.
+priv fn Table.shift_up(t: Table, r: Rule, parent: System, c: u64, v: u64) -> Option<Loc> {
+    if c < r.child.chapter || c > r.child.chapter_end || v == 0 {
+        return .None
+    }
+    let at = if r.child.chapter != r.child.chapter_end {
+        Loc { chapter: r.parent.chapter + c - r.child.chapter, verse: v }
+    } else {
+        if v < r.child.first || (r.child.last != 0 && v > r.child.last) {
+            return .None
+        }
+        Loc { chapter: r.parent.chapter, verse: r.parent.first + v - r.child.first }
+    }
+    if r.child.last == 0 && !t.exists(parent, r.book, at) {
+        return .None
+    }
+    .Some(at)
+}
+
+/// True when `system` has verse `at` in `book`.
+pub fn Table.exists(t: Table, system: System, book: Book, at: Loc) -> bool {
+    if at.chapter == 0 || at.verse == 0 || !system.covers(book) {
+        return false
+    }
+    let .Some(parent) = system.parent(book) else {
+        return at.verse <= eng_verses(book, at.chapter)
+    }
+    let moved_away = false
+    for r in t.rules {
+        if r.system == system && r.book == book {
+            if r.kind is .Shift {
+                if t.shift_up(r, parent, at.chapter, at.verse) is .Some(_) {
+                    return true
+                }
+            } else if r.kind is .Part | .Extra {
+                if in_closed_span(r.child, at.chapter, at.verse) {
+                    return true
+                }
+            }
+            if !(r.kind is .Extra) && in_parent_span(r.parent, at.chapter, at.verse) {
+                moved_away = true
+            }
+        }
+    }
+    !moved_away && t.exists(parent, book, at)
+}
+
+/// How many verses chapter `chapter` of `book` has in `system` (0 if it has no such chapter).
+pub fn Table.verse_count(t: Table, system: System, book: Book, chapter: u64) -> u64 {
+    if !system.covers(book) {
+        return 0
+    }
+    let .Some(parent) = system.parent(book) else {
+        return eng_verses(book, chapter)
+    }
+    // The highest verse any rule or the parent could put in this chapter; then step down to
+    // the last one that exists.
+    let bound = t.verse_count(parent, book, chapter)
+    for r in t.rules {
+        if r.system == system && r.book == book && chapter >= r.child.chapter && chapter <= r.child.chapter_end && !(r.kind is .Absent) {
+            if r.child.last != 0 {
+                bound = std.num.max(bound, r.child.last)
+            } else if r.child.chapter != r.child.chapter_end {
+                bound = std.num.max(bound, t.verse_count(parent, book, r.parent.chapter + chapter - r.child.chapter))
+            } else {
+                let n = t.verse_count(parent, book, r.parent.chapter)
+                if n >= r.parent.first {
+                    bound = std.num.max(bound, r.child.first + n - r.parent.first)
+                }
+            }
+        }
+    }
+    let v = bound
+    while v > 0 && !t.exists(system, book, Loc { chapter, verse: v }) {
+        v -= 1
+    }
+    v
+}
+
+/// How many chapters `book` has in `system` (0 if the system does not number it).
+pub fn Table.chapter_count(t: Table, system: System, book: Book) -> u64 {
+    if !system.covers(book) {
+        return 0
+    }
+    let .Some(parent) = system.parent(book) else {
+        return eng_chapters(book)
+    }
+    let bound = t.chapter_count(parent, book)
+    for r in t.rules {
+        if r.system == system && r.book == book && !(r.kind is .Absent) {
+            bound = std.num.max(bound, r.child.chapter_end)
+        }
+    }
+    let c = bound
+    while c > 0 && t.verse_count(system, book, c) == 0 {
+        c -= 1
+    }
+    c
+}
+
+priv fn hit(at: Option<Loc>, partial: bool, uncertain: bool, note: str) -> Hit {
+    let notes: Vec<str> = []
+    if !note.is_empty() {
+        notes.push(note.clone())
+    }
+    Hit { at, partial, uncertain, notes }
+}
+
+/// Where `system` verse `at` lands in its parent system: one step up the lineage.
+priv fn Table.up(t: Table, system: System, parent: System, book: Book, at: Loc) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for r in t.rules {
+        if r.system == system && r.book == book {
+            if r.kind is .Shift {
+                if t.shift_up(r, parent, at.chapter, at.verse) is .Some(p) {
+                    out.push(hit(.Some(p), false, r.uncertain, r.note))
+                }
+            } else if r.kind is .Part {
+                if in_closed_span(r.child, at.chapter, at.verse) {
+                    for v in r.parent.first..=r.parent.last {
+                        out.push(hit(.Some(Loc { chapter: r.parent.chapter, verse: v }), true, r.uncertain, r.note))
+                    }
+                }
+            } else if r.kind is .Extra {
+                if in_closed_span(r.child, at.chapter, at.verse) {
+                    out.push(hit(.None, false, r.uncertain, r.note))
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(t.same(system, book, at))
+    }
+    out
+}
+
+/// Where parent verse `at` lands in `system`: one step down the lineage.
+priv fn Table.down(t: Table, system: System, book: Book, at: Loc) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for r in t.rules {
+        if r.system == system && r.book == book {
+            if r.kind is .Shift {
+                if shift_down(r, at.chapter, at.verse) is .Some(c) {
+                    out.push(hit(.Some(c), false, r.uncertain, r.note))
+                }
+            } else if r.kind is .Part {
+                if in_closed_span(r.parent, at.chapter, at.verse) {
+                    for v in r.child.first..=r.child.last {
+                        out.push(hit(.Some(Loc { chapter: r.child.chapter, verse: v }), true, r.uncertain, r.note))
+                    }
+                }
+            } else if r.kind is .Absent {
+                if in_closed_span(r.parent, at.chapter, at.verse) {
+                    out.push(hit(.None, false, r.uncertain, r.note))
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        out.push(t.same(system, book, at))
+    }
+    out
+}
+
+/// A verse no rule moves keeps its number; it is uncertain where the book is not fully encoded.
+priv fn Table.same(t: Table, system: System, book: Book, at: Loc) -> Hit {
+    match system.gap(book) {
+        .Some(note) => hit(.Some(at), false, true, note),
+        .None => hit(.Some(at), false, false, ""),
+    }
+}
+
+/// Applies one step to every hit, combining flags and notes, and drops repeated verses.
+priv fn Table.step(t: Table, hits: Vec<Hit>, system: System, parent: System, book: Book, going_up: bool) -> Vec<Hit> {
+    let out: Vec<Hit> = []
+    for h in hits {
+        let .Some(at) = h.at else {
+            out.push(h.clone())
+            continue
+        }
+        let next = if going_up { t.up(system, parent, book, at) } else { t.down(system, book, at) }
+        for n in next {
+            let notes = h.notes.clone()
+            for note in n.notes {
+                if !notes.contains(note) {
+                    notes.push(note.clone())
+                }
+            }
+            let merged = Hit { at: n.at, partial: h.partial || n.partial, uncertain: h.uncertain || n.uncertain, notes }
+            let dup = false
+            if merged.at is .Some(m) {
+                for o in out {
+                    if o.at is .Some(x) && x == m {
+                        dup = true
+                    }
+                }
+            }
+            if !dup {
+                out.push(merged)
+            }
+        }
+    }
+    out
+}
+
+/// Where verse `at` of `from` lands in `to`. The verse must exist in `from` and both systems
+/// must cover the book. Most verses give one hit; a split verse gives several, and a verse
+/// with no equivalent gives one hit whose `at` is `.None`.
+pub fn Table.map_verse(t: Table, book: Book, at: Loc, from: System, to: System) -> Vec<Hit> {
+    let up_line = from.lineage(book)
+    let down_line = to.lineage(book)
+    let hits: Vec<Hit> = [hit(.Some(at), false, false, "")]
+    // Climb from `from` to the closest system both lineages share, then descend to `to`.
+    let meet = 0
+    while !down_line.contains(up_line[meet]) {
+        let s = up_line[meet]
+        let p = up_line[meet + 1]
+        hits = t.step(hits, s, p, book, true)
+        meet += 1
+    }
+    let shared = up_line[meet]
+    let k = down_line.len()
+    while k > 0 && down_line[k - 1] != shared {
+        k -= 1
+    }
+    // down_line[k - 1] is the shared system; descend through down_line[k - 2] .. down_line[0].
+    let j = k - 1
+    while j > 0 {
+        let s = down_line[j - 1]
+        hits = t.step(hits, s, down_line[j], book, false)
+        j -= 1
+    }
+    hits
+}

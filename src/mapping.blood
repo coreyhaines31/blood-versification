@@ -1,0 +1,272 @@
+namespace versification
+
+/// A run of consecutive source verses that map the same way.
+@derive(std.Json)
+pub struct Segment {
+    /// The source verses, such as `"2:28-32"`.
+    pub source: str
+    /// The target verses, such as `"3:1-5"`, or `.None` when they have no equivalent.
+    pub target: Option<str>
+    pub source_start: Loc
+    pub source_end: Loc
+    pub target_start: Option<Loc>
+    pub target_end: Option<Loc>
+    /// `same` (number unchanged), `moved` (verse for verse, new number), `partial` (a split
+    /// or joined verse) or `none` (no equivalent in the target system).
+    pub kind: str
+    pub uncertain: bool
+    pub note: str
+}
+
+/// The result of mapping one reference from one system to another.
+@derive(std.Json)
+pub struct Mapping {
+    pub from: str
+    pub to: str
+    /// OSIS book identifier, such as `"Ps"`.
+    pub book: str
+    /// The source reference in canonical form, such as `"Ps 51:1"`.
+    pub source: str
+    /// The target verses, such as `"Ps 51:3"` or `"Joel 2:20-27; 3:1-5"`; empty when none.
+    pub target: str
+    /// Every verse maps verse for verse with no doubt.
+    pub exact: bool
+    /// Some source verse lands in more than one target verse.
+    pub one_to_many: bool
+    /// Some target verse holds more than one source verse.
+    pub many_to_one: bool
+    /// Some part of the mapping is uncertain; see the segment notes.
+    pub uncertain: bool
+    /// Some source verse has no equivalent in the target system.
+    pub unmapped: bool
+    pub segments: Vec<Segment>
+}
+
+/// One source verse and one place it lands.
+priv struct Pair {
+    src: Loc
+    dst: Option<Loc>
+    partial: bool
+    uncertain: bool
+    note: str
+}
+
+priv fn Pair.kind(p: Pair) -> str {
+    match p.dst {
+        .None => "none",
+        .Some(d) => if p.partial { "partial" } else if d == p.src { "same" } else { "moved" },
+    }
+}
+
+/// Fills in an open end and checks that both ends exist in `system`.
+pub fn Table.resolve(t: Table, r: Reference, system: System) -> (Loc, Loc) fails { Error } {
+    let shown = r.book.short_name()
+    if !system.covers(r.book) {
+        fail Error.NotInSystem { reference: shown, system: system.id() }
+    }
+    let chapters = t.chapter_count(system, r.book)
+    for c in [r.start.chapter, r.end.chapter] {
+        if c > chapters {
+            fail Error.BadReference { input: "$shown $c", reason: "${r.book.name()} has $chapters chapters in ${system.id()}" }
+        }
+    }
+    let end = r.end
+    if end.verse == 0 {
+        end = Loc { chapter: end.chapter, verse: t.verse_count(system, r.book, end.chapter) }
+    }
+    for at in [r.start, end] {
+        if !t.exists(system, r.book, at) {
+            let n = t.verse_count(system, r.book, at.chapter)
+            fail Error.BadReference { input: "$shown ${at.chapter}:${at.verse}", reason: "${r.book.name()} ${at.chapter} has $n verses in ${system.id()}" }
+        }
+    }
+    (r.start, end)
+}
+
+/// Maps a reference from one system to another.
+pub fn Table.map(t: Table, r: Reference, from: System, to: System) -> Mapping fails { Error } {
+    let (start, end) = t.resolve(r, from)?
+    if !to.covers(r.book) {
+        fail Error.NotInSystem { reference: r.book.short_name(), system: to.id() }
+    }
+    let pairs: Vec<Pair> = []
+    for c in start.chapter..=end.chapter {
+        let first = if c == start.chapter { start.verse } else { 1 }
+        let last = if c == end.chapter { end.verse } else { t.verse_count(from, r.book, c) }
+        for v in first..=last {
+            let at = Loc { chapter: c, verse: v }
+            if t.exists(from, r.book, at) {
+                for h in t.map_verse(r.book, at, from, to) {
+                    pairs.push(Pair { src: at, dst: h.at, partial: h.partial, uncertain: h.uncertain, note: std.text.join(h.notes, "; ") })
+                }
+            }
+        }
+    }
+    let one_to_many = false
+    let many_to_one = false
+    let uncertain = false
+    let unmapped = false
+    let all_exact = true
+    for i in 0..pairs.len() {
+        let p = pairs[i].clone()
+        uncertain = uncertain || p.uncertain
+        if p.partial || p.uncertain {
+            all_exact = false
+        }
+        if p.dst is .Some(d) {
+            for j in 0..pairs.len() {
+                if j != i {
+                    let q = pairs[j].clone()
+                    if q.src == p.src && q.dst is .Some(_) {
+                        one_to_many = true
+                    }
+                    if q.dst is .Some(e) && e == d && q.src != p.src {
+                        many_to_one = true
+                    }
+                }
+            }
+        } else {
+            unmapped = true
+            all_exact = false
+        }
+    }
+    Mapping {
+        from: from.id(),
+        to: to.id(),
+        book: r.book.osis(),
+        // Keep the reader's form: verses stay verses, and only a chapter reference reads as one.
+        source: if r.end.verse == 0 { t.describe(r.book, from, [start], [end]) } else { format_range(r.book, start, end) },
+        target: t.summarize(r.book, to, pairs),
+        exact: all_exact,
+        one_to_many,
+        many_to_one,
+        uncertain,
+        unmapped,
+        segments: group(pairs),
+    }
+}
+
+/// Parses `input` and maps it from one system to another.
+pub fn map_reference(input: str, from: System, to: System) -> Mapping fails { Error } {
+    let r = parse_reference(input)?
+    Table.new().map(r, from, to)?
+}
+
+/// Joins consecutive pairs that map the same way into segments.
+priv fn group(pairs: Vec<Pair>) -> Vec<Segment> {
+    let out: Vec<Segment> = []
+    let i: u64 = 0
+    while i < pairs.len() {
+        let p = pairs[i].clone()
+        let kind = p.kind()
+        let last = p.clone()
+        // 0: not yet known, 1: both sides advance, 2: only the source advances, 3: only the target.
+        let mode: u64 = 0
+        let j = i + 1
+        while j < pairs.len() {
+            let q = pairs[j].clone()
+            if q.kind() != kind || q.uncertain != p.uncertain || q.note != p.note || q.src.chapter != p.src.chapter {
+                break
+            }
+            let ds = q.src.verse == last.src.verse + 1
+            let ss = q.src.verse == last.src.verse
+            let step: u64 = match (last.dst, q.dst) {
+                (.None, .None) => if ds { 2 } else { 0 },
+                (.Some(a), .Some(b)) => {
+                    if b.chapter != a.chapter {
+                        0
+                    } else if ds && b.verse == a.verse + 1 {
+                        1
+                    } else if kind == "partial" && ds && b.verse == a.verse {
+                        2
+                    } else if kind == "partial" && ss && b.verse == a.verse + 1 {
+                        3
+                    } else {
+                        0
+                    }
+                }
+                _ => 0,
+            }
+            if step == 0 || (mode != 0 && step != mode) {
+                break
+            }
+            mode = step
+            last = q
+            j += 1
+        }
+        let target = match (p.dst, last.dst) {
+            (.Some(a), .Some(b)) => Option<str>.Some(format_verses(a.chapter, a.verse, b.verse)),
+            _ => Option<str>.None,
+        }
+        out.push(Segment {
+            source: format_verses(p.src.chapter, p.src.verse, last.src.verse),
+            target,
+            source_start: p.src,
+            source_end: last.src,
+            target_start: p.dst,
+            target_end: last.dst,
+            kind,
+            uncertain: p.uncertain,
+            note: p.note.clone(),
+        })
+        i = j
+    }
+    out
+}
+
+/// Lists the distinct target verses in order as ranges: `"Joel 2:20-27; 3:1-5"`, or `"Joel 4"`
+/// for a whole chapter. Empty when no verse has an equivalent.
+priv fn Table.summarize(t: Table, book: Book, system: System, pairs: Vec<Pair>) -> str {
+    let seen: Vec<Loc> = []
+    for p in pairs {
+        if p.dst is .Some(d) && !seen.contains(d) {
+            seen.push(d)
+        }
+    }
+    if seen.is_empty() {
+        return ""
+    }
+    let starts: Vec<Loc> = []
+    let ends: Vec<Loc> = []
+    for d in seen {
+        let n = ends.len()
+        if n > 0 && ends[n - 1].chapter == d.chapter && ends[n - 1].verse + 1 == d.verse {
+            ends[n - 1] = d
+        } else {
+            starts.push(d)
+            ends.push(d)
+        }
+    }
+    t.describe(book, system, starts, ends)
+}
+
+/// Writes ranges `starts[i]..=ends[i]` (each within one chapter, or one resolved range) with the
+/// book name once, writing whole chapters as chapter numbers: `"Gen 1-2"`, `"Joel 3:1-5"`.
+priv fn Table.describe(t: Table, book: Book, system: System, starts: Vec<Loc>, ends: Vec<Loc>) -> str {
+    let parts: Vec<str> = []
+    // Consecutive whole chapters collapse to `A-B`.
+    let i: u64 = 0
+    while i < starts.len() {
+        let s = starts[i]
+        let e = ends[i]
+        let whole = s.verse == 1 && e.verse == t.verse_count(system, book, e.chapter)
+        if whole {
+            let last = e.chapter
+            let j = i + 1
+            while j < starts.len() && starts[j].chapter == last + 1 && starts[j].verse == 1 && ends[j].chapter == last + 1 && ends[j].verse == t.verse_count(system, book, last + 1) {
+                last += 1
+                j += 1
+            }
+            parts.push(if last == s.chapter { "${s.chapter}" } else { "${s.chapter}-$last" })
+            i = j
+        } else {
+            if s.chapter == e.chapter {
+                parts.push(format_verses(s.chapter, s.verse, e.verse))
+            } else {
+                parts.push("${s.chapter}:${s.verse}-${e.chapter}:${e.verse}")
+            }
+            i += 1
+        }
+    }
+    "${book.short_name()} ${std.text.join(parts, "; ")}"
+}
