@@ -1,0 +1,76 @@
+namespace versification.tool
+
+priv fn versify(args: Vec<str>) -> versification.tool.Outcome fails { cli.Usage } {
+    versification.tool.run(cli.parse<versification.tool.Args>(args)?)
+}
+
+test "maps a reference to text" {
+    let o = versify(["--from", "eng", "--to", "hebrew", "Ps 51:1"])?
+    assert o.code == 0
+    assert o.stdout == "eng Ps 51:1 -> hebrew Ps 51:3\n"
+    assert o.stderr == ""
+}
+
+test "from defaults to eng and org means hebrew" {
+    let o = versify(["--to", "org", "Joel 2:28-32"])?
+    assert o.stdout == "eng Joel 2:28-32 -> hebrew Joel 3\n"
+}
+
+test "maps Hebrew Joel 3:1-5 back to English" {
+    let o = versify(["--from", "hebrew", "--to", "eng", "Joel 3:1-5"])?
+    assert o.stdout == "hebrew Joel 3:1-5 -> eng Joel 2:28-32\n"
+}
+
+test "inexact mappings explain each segment" {
+    let o = versify(["--from", "eng", "--to", "hebrew", "1 Sam 20:42"])?
+    assert o.code == 0
+    assert o.stdout.starts_with("eng 1 Sam 20:42 -> hebrew 1 Sam 20:42; 21:1  [one-to-many]\n")
+    assert o.stdout.contains("  20:42 -> 21:1  partial: ")
+}
+
+test "json output for one reference is an object" {
+    let o = versify(["--to", "hebrew", "--json", "Mal 4:1"])?
+    assert o.code == 0
+    let c = std.json.Cursor.new(std.bytes.of_str(o.stdout.trim()))
+    assert c.field("target")?.as_str()? == "Mal 3:19"
+    assert c.field("from")?.as_str()? == "eng"
+    assert c.field("exact")?.as_bool()?
+}
+
+test "json output for several references is an array, errors included" {
+    let o = versify(["--to", "hebrew", "--json", "Ps 51:1", "Hezekiah 3:1"])?
+    assert o.code == 1
+    assert o.stdout.starts_with("[{")
+    assert o.stdout.contains("{\"error\":{\"code\":\"unknown_book\",\"message\":\"unknown book \\\"Hezekiah\\\"\",\"input\":\"Hezekiah 3:1\"}}")
+}
+
+test "lists differences for a book" {
+    let o = versify(["--list-differences", "Mal"])?
+    assert o.code == 0
+    assert o.stdout.starts_with("Malachi: 3 known numbering differences\neng Mal 4:1-6 = hebrew Mal 3:19-24\n")
+    let lxx_only = versify(["--list-differences", "Mal", "--to", "lxx"])?
+    assert lxx_only.stdout.starts_with("Malachi: 2 known numbering differences\n")
+}
+
+test "lists systems" {
+    let o = versify(["--list-systems"])?
+    assert o.stdout.starts_with("eng\t")
+    assert o.stdout.lines().len() == 5
+}
+
+test "bad input exits 1" {
+    let unknown = versify(["--to", "hebrew", "Hezekiah 3:1"])?
+    assert unknown.code == 1
+    assert unknown.stdout == ""
+    assert unknown.stderr == "error: unknown book \"Hezekiah\"\n"
+    assert versify(["--to", "hebrew", "Ps 51:99"])?.code == 1
+    assert versify(["--to", "hebrew", "John 3:16"])?.code == 1
+    assert versify(["--to", "klingon", "Ps 1:1"])?.code == 1
+    assert versify(["--list-differences", "Jo"])?.code == 1
+}
+
+test "usage errors exit 2" {
+    assert versify([])?.code == 2
+    assert versify(["Ps 51:1"])?.code == 2
+    assert versify(["--list-systems", "Ps 51:1"])?.code == 2
+}

@@ -1,0 +1,234 @@
+namespace versification.tool
+
+/// Map Bible references between versification systems. References only: no verse text.
+@derive(cli.Command)
+@cli.Command(
+    name: "versify",
+    version: "0.1.0",
+    after_help: "Systems: eng (English), hebrew (alias org; Masoretic), lxx (Septuagint), vulgate (Latin), byz (Byzantine Greek NT).\n\nExamples:\n  versify --from eng --to hebrew \"Ps 51:1\"\n  versify --from hebrew --to eng \"Joel 3:1-5\"\n  versify --list-differences Ps\n  versify --from eng --to lxx --json \"Ps 23\"\n\nExit status: 0 on success, 1 for a reference, book or system that cannot be read or mapped, 2 for a usage error.",
+)
+pub struct Args {
+    @cli.Command(help: "System the references are numbered in (default: eng)", value_name: "SYSTEM")
+    from: Option<str>,
+    @cli.Command(help: "System to map the references to", value_name: "SYSTEM")
+    to: Option<str>,
+    @cli.Command(help: "List the known numbering differences for BOOK (narrow with --from or --to)", value_name: "BOOK")
+    list_differences: Option<str>,
+    @cli.Command(help: "List the supported systems")
+    list_systems: bool,
+    @cli.Command(help: "Print JSON instead of text")
+    json: bool,
+    @cli.Command(positional: true, help: "References such as \"Ps 51:1\", \"Joel 2:28-32\" or \"Mal 4\"", value_name: "REFERENCE")
+    refs: Vec<str>,
+}
+
+/// What a run printed and how it ends.
+pub struct Outcome {
+    pub stdout: str
+    pub stderr: str
+    pub code: u8
+}
+
+@derive(std.Json)
+priv struct ErrorBody {
+    code: str
+    message: str
+    input: str
+}
+
+@derive(std.Json)
+priv struct ErrorOut {
+    error: ErrorBody
+}
+
+@derive(std.Json)
+priv struct SystemOut {
+    id: str
+    aliases: Vec<str>
+    title: str
+}
+
+priv fn usage(message: str) -> Outcome {
+    Outcome { stdout: "", stderr: "error: $message\n\nFor more information, try '--help'.\n", code: 2 }
+}
+
+priv fn error_json(e: versification.Error, input: str) -> str {
+    std.json.encode(ErrorOut { error: ErrorBody { code: e.code(), message: e.message(), input: input.clone() } })
+}
+
+/// Runs the command for parsed arguments without touching the terminal.
+pub fn run(a: Args) -> Outcome {
+    let modes: u64 = 0
+    if a.list_systems { modes += 1 }
+    if a.list_differences.is_some() { modes += 1 }
+    if !a.refs.is_empty() { modes += 1 }
+    if modes == 0 {
+        return usage("give references to map, --list-differences BOOK, or --list-systems")
+    }
+    if modes > 1 {
+        return usage("use only one of: references, --list-differences, --list-systems")
+    }
+    if a.list_systems {
+        return list_systems(a.json)
+    }
+    if a.list_differences is .Some(book) {
+        return list_differences(book, a.from, a.to, a.json)
+    }
+    let .Some(to_name) = a.to else {
+        return usage("--to SYSTEM is required when mapping references")
+    }
+    map_all(a.refs, a.from ?? "eng", to_name, a.json)
+}
+
+priv fn list_systems(json: bool) -> Outcome {
+    let rows: Vec<SystemOut> = []
+    let text = ""
+    for s in versification.System.all() {
+        let aliases = s.aliases().split("|")
+        text.push("${s.id()}\t${std.text.join(aliases, ", ")}\t${s.title()}\n")
+        rows.push(SystemOut { id: s.id(), aliases, title: s.title() })
+    }
+    if json {
+        Outcome { stdout: "${std.json.encode(rows)}\n", stderr: "", code: 0 }
+    } else {
+        Outcome { stdout: text, stderr: "", code: 0 }
+    }
+}
+
+/// Reads a system name, or reports why it could not be read.
+priv fn system_or_error(name: str, json: bool) -> Result<versification.System, Outcome> {
+    try {
+        Result.Ok(versification.System.parse(name)?)
+    } catch {
+        e => Result.Err(input_error(e, name, json)),
+    }
+}
+
+priv fn input_error(e: versification.Error, input: str, json: bool) -> Outcome {
+    if json {
+        Outcome { stdout: "${error_json(e, input)}\n", stderr: "", code: 1 }
+    } else {
+        Outcome { stdout: "", stderr: "error: ${e.message()}\n", code: 1 }
+    }
+}
+
+priv fn list_differences(book_name: str, from: Option<str>, to: Option<str>, json: bool) -> Outcome {
+    let book = try {
+        versification.parse_book(book_name)?
+    } catch {
+        e => return input_error(e, book_name, json),
+    }
+    let only: Vec<str> = []
+    for name in [from.clone(), to.clone()] {
+        if name is .Some(n) {
+            match system_or_error(n, json) {
+                .Ok(s) => only.push(s.id()),
+                .Err(o) => return o,
+            }
+        }
+    }
+    let t = versification.Table.new()
+    let all = t.differences(book)
+    let kept: Vec<versification.Difference> = []
+    for d in all {
+        if only.is_empty() || only.contains(d.from) || only.contains(d.to) {
+            kept.push(d.clone())
+        }
+    }
+    if json {
+        return Outcome { stdout: "${std.json.encode(kept)}\n", stderr: "", code: 0 }
+    }
+    let text = "${book.name()}: ${kept.len()} known numbering difference${if kept.len() == 1 { "" } else { "s" }}\n"
+    for d in kept {
+        let flag = if d.uncertain { " (uncertain)" } else { "" }
+        let head = match d.kind.clone() {
+            k if k == "absent" => "${d.from} ${d.source ?? ""}: no ${d.to} equivalent",
+            k if k == "extra" => "${d.to} ${d.target ?? ""}: no ${d.from} equivalent",
+            k if k == "not_encoded" => "${d.to}: not fully encoded",
+            k if k == "partial" => "${d.from} ${d.source ?? ""} ~ ${d.to} ${d.target ?? ""} (partial)",
+            _ => "${d.from} ${d.source ?? ""} = ${d.to} ${d.target ?? ""}",
+        }
+        text.push("$head$flag\n    ${d.note}\n")
+    }
+    Outcome { stdout: text, stderr: "", code: 0 }
+}
+
+priv fn map_all(refs: Vec<str>, from_name: str, to_name: str, json: bool) -> Outcome {
+    let from = match system_or_error(from_name, json) {
+        .Ok(s) => s,
+        .Err(o) => return o,
+    }
+    let to = match system_or_error(to_name, json) {
+        .Ok(s) => s,
+        .Err(o) => return o,
+    }
+    let t = versification.Table.new()
+    let out = ""
+    let err = ""
+    let items: Vec<str> = []
+    let code: u8 = 0
+    for input in refs {
+        try {
+            let r = versification.parse_reference(input)?
+            let m = t.map(r, from, to)?
+            items.push(std.json.encode(m.clone()))
+            out.push(describe(m))
+        } catch {
+            e => {
+                code = 1
+                items.push(error_json(e.clone(), input))
+                err.push("error: ${e.message()}\n")
+            }
+        }
+    }
+    if json {
+        let body = if items.len() == 1 { items[0].clone() } else { "[${std.text.join(items, ",")}]" }
+        Outcome { stdout: "$body\n", stderr: "", code }
+    } else {
+        Outcome { stdout: out, stderr: err, code }
+    }
+}
+
+/// The text form of one mapping: a summary line, then a line per segment unless it is exact.
+priv fn describe(m: versification.Mapping) -> str {
+    let target = if m.target.is_empty() { "(no equivalent)" } else { m.target.clone() }
+    let flags: Vec<str> = []
+    if m.one_to_many { flags.push("one-to-many") }
+    if m.many_to_one { flags.push("many-to-one") }
+    if m.unmapped && !m.target.is_empty() { flags.push("partly without equivalent") }
+    if m.uncertain { flags.push("uncertain") }
+    let text = "${m.from} ${m.source} -> ${m.to} $target"
+    if !flags.is_empty() {
+        text.push("  [${std.text.join(flags, ", ")}]")
+    }
+    text.push("\n")
+    if m.exact {
+        return text
+    }
+    for s in m.segments {
+        if s.kind != "same" || s.uncertain {
+            let dst = s.target ?? "-"
+            let note = if s.note.is_empty() { "" } else { ": ${s.note}" }
+            text.push("  ${s.source} -> $dst  ${s.kind}$note\n")
+        }
+    }
+    text
+}
+
+/// The program entry: parse the command line, run, print, and exit with the run's status.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    try {
+        let a = cli.parse<Args>(std.os.args())?
+        let o = run(a)
+        if !o.stdout.is_empty() {
+            std.sys.Stdio.write_out(o.stdout)?
+        }
+        if !o.stderr.is_empty() {
+            std.sys.Stdio.eprintln(o.stderr.trim_end())
+        }
+        o.code
+    } catch {
+        std.sys.IoError { .. } => 1,
+        u => cli.report(u),
+    }
+}
