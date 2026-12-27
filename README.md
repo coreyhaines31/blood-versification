@@ -209,5 +209,5 @@ There is no Bible text in this repository. The bundled data is listed in [src/da
 
 - [blood-cross-references](https://github.com/coreyhaines31/blood-cross-references): looks up public-domain Treasury of Scripture Knowledge cross references for a verse
 - [blood-strongs](https://github.com/coreyhaines31/blood-strongs): looks up public-domain Strong's Hebrew and Greek dictionary entries by number
-- [blood-lectionary](https://github.com/coreyhaines31/blood-lectionary): returns the appointed readings for a date from the 1662 Book of Common Prayer lectionary, as references
+- [blood-lectionary](https://github.com/coreyhaines31/blood-lectionary): returns the appointed readings for a date from the 1871 revision of the 1662 Book of Common Prayer Table of Lessons, as references
 - [blood-liturgical-calendar](https://github.com/coreyhaines31/blood-liturgical-calendar): computes Western church-year dates and seasons for a given year
