@@ -1,0 +1,72 @@
+namespace versification
+
+priv fn osis_of(input: str) -> str {
+    try {
+        versification.parse_book(input)?.osis()
+    } catch {
+        e => "error ${e.code()}",
+    }
+}
+
+priv fn error_code_of(input: str) -> str {
+    try {
+        let b = versification.parse_book(input)?
+        "ok ${b.osis()}"
+    } catch {
+        e => e.code(),
+    }
+}
+
+test "common names and abbreviations" {
+    assert osis_of("Ps") == "Ps"
+    assert osis_of("Psalm") == "Ps"
+    assert osis_of("psalms") == "Ps"
+    assert osis_of("Ps.") == "Ps"
+    assert osis_of("Mal") == "Mal"
+    assert osis_of("Joel") == "Joel"
+    assert osis_of("Song of Solomon") == "Song"
+    assert osis_of("Song of Songs") == "Song"
+    assert osis_of("Qoh") == "Eccl"
+    assert osis_of("Rev") == "Rev"
+}
+
+test "numbered books in several spellings" {
+    assert osis_of("1 Sam") == "1Sam"
+    assert osis_of("1Sam") == "1Sam"
+    assert osis_of("I Samuel") == "1Sam"
+    assert osis_of("First Samuel") == "1Sam"
+    assert osis_of("1st Sam.") == "1Sam"
+    assert osis_of("II Kings") == "2Kgs"
+    assert osis_of("2 Kgs") == "2Kgs"
+    assert osis_of("III John") == "3John"
+    assert osis_of("1 Chron") == "1Chr"
+}
+
+test "unambiguous prefixes work and ambiguous ones are refused" {
+    assert osis_of("Deuter") == "Deut"
+    assert osis_of("Zephan") == "Zeph"
+    assert error_code_of("Jo") == "ambiguous_book"
+    assert error_code_of("Phi") == "ambiguous_book"
+    assert error_code_of("Jud") == "ambiguous_book"
+}
+
+test "unknown books are refused" {
+    assert error_code_of("Hezekiah") == "unknown_book"
+    assert error_code_of("Tobit") == "unknown_book"
+    assert error_code_of("") == "unknown_book"
+    assert error_code_of("4 Kings") == "unknown_book"
+    assert error_code_of("Psälm") == "unknown_book"
+}
+
+test "book metadata" {
+    let ps = versification.Book.from_osis("Ps") ?? versification.Book { id: 0 }
+    assert ps.id == 19
+    assert ps.name() == "Psalms"
+    assert ps.short_name() == "Ps"
+    assert ps.is_old_testament()
+    let rev = versification.Book.from_id(66) ?? ps
+    assert rev.osis() == "Rev"
+    assert !rev.is_old_testament()
+    assert versification.Book.from_id(67).is_none()
+    assert versification.Book.all().len() == 66
+}
