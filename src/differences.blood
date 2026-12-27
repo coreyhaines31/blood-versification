@@ -1,0 +1,80 @@
+namespace versification
+
+/// One known numbering difference between a system and its parent for one book.
+@derive(std.Json)
+pub struct Difference {
+    /// OSIS book identifier, such as `"Joel"`.
+    pub book: str
+    /// The parent system, such as `"eng"`.
+    pub from: str
+    /// The system the difference defines, such as `"hebrew"`.
+    pub to: str
+    /// The verses in `from`, such as `"Joel 2:28-32"`; `.None` when `to` adds verses.
+    pub source: Option<str>
+    /// The verses in `to`, such as `"Joel 3:1-5"`; `.None` when `to` lacks them.
+    pub target: Option<str>
+    /// `moved`, `partial`, `absent` (no `to` equivalent), `extra` (no `from` equivalent) or
+    /// `not_encoded` (the book differs in ways v1 does not encode; see `note`).
+    pub kind: str
+    pub uncertain: bool
+    pub note: str
+}
+
+/// Every known numbering difference for `book`, system by system (`hebrew`, `lxx`, `vulgate`,
+/// `byz`), each against its parent system.
+pub fn Table.differences(t: Table, book: Book) -> Vec<Difference> {
+    let out: Vec<Difference> = []
+    for system in System.all() {
+        let .Some(parent) = system.parent(book) else {
+            continue
+        }
+        if !system.covers(book) {
+            continue
+        }
+        for r in t.rules_for(system, book) {
+            let (source, target) = t.describe_rule(r, parent)
+            let kind = match r.kind {
+                .Shift => "moved",
+                .Part => "partial",
+                .Absent => "absent",
+                .Extra => "extra",
+            }
+            out.push(Difference {
+                book: book.osis(),
+                from: parent.id(),
+                to: system.id(),
+                source: if r.kind is .Extra { .None } else { .Some(source) },
+                target: if r.kind is .Absent { .None } else { .Some(target) },
+                kind,
+                uncertain: r.uncertain,
+                note: r.note.clone(),
+            })
+        }
+        if system.gap(book) is .Some(note) {
+            out.push(Difference {
+                book: book.osis(),
+                from: parent.id(),
+                to: system.id(),
+                source: .None,
+                target: .None,
+                kind: "not_encoded",
+                uncertain: true,
+                note,
+            })
+        }
+    }
+    out
+}
+
+/// The rule's parent and child spans as references, with open ends filled in.
+priv fn Table.describe_rule(t: Table, r: Rule, parent: System) -> (str, str) {
+    let name = r.book.short_name()
+    if r.parent.chapter != r.parent.chapter_end {
+        return ("$name ${r.parent.chapter}-${r.parent.chapter_end}", "$name ${r.child.chapter}-${r.child.chapter_end}")
+    }
+    let parent_last = if r.parent.last == 0 { t.verse_count(parent, r.book, r.parent.chapter) } else { r.parent.last }
+    let child_last = if r.child.last == 0 { r.child.first + parent_last - r.parent.first } else { r.child.last }
+    let source = format_range(r.book, Loc { chapter: r.parent.chapter, verse: r.parent.first }, Loc { chapter: r.parent.chapter, verse: parent_last })
+    let target = format_range(r.book, Loc { chapter: r.child.chapter, verse: r.child.first }, Loc { chapter: r.child.chapter, verse: child_last })
+    (source, target)
+}

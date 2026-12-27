@@ -1,0 +1,41 @@
+namespace versification
+
+priv fn differences_of(osis: str) -> Vec<versification.Difference> {
+    let b = versification.Book.from_osis(osis) ?? versification.Book { id: 1 }
+    versification.Table.new().differences(b)
+}
+
+priv fn line(d: versification.Difference) -> str {
+    "${d.kind}: ${d.from} ${d.source ?? "-"} | ${d.to} ${d.target ?? "-"}"
+}
+
+test "Joel lists its two Hebrew chapter moves" {
+    let ds = differences_of("Joel")
+    assert ds.len() == 2
+    assert line(ds[0]) == "moved: eng Joel 2:28-32 | hebrew Joel 3:1-5"
+    assert line(ds[1]) == "moved: eng Joel 3:1-21 | hebrew Joel 4:1-21"
+}
+
+test "Psalms lists superscriptions with filled-in verse ranges and the Greek numbering" {
+    let lines = [line(d) for d in differences_of("Ps")]
+    assert lines.contains("extra: eng - | hebrew Ps 51:1-2")
+    assert lines.contains("moved: eng Ps 51:1-19 | hebrew Ps 51:3-21")
+    assert lines.contains("partial: eng Ps 13:5-6 | hebrew Ps 13:6")
+    assert lines.contains("moved: hebrew Ps 11-113 | lxx Ps 10-112")
+    assert lines.contains("moved: hebrew Ps 10:1-18 | lxx Ps 9:22-39")
+    assert lines.contains("absent: lxx Ps 151:1-7 | vulgate -")
+    // 62 superscription Psalms, two rules each, plus Psalm 13's three.
+    assert lines.len() == 62 * 2 + 3 + 10 + 1
+}
+
+test "books with unencoded differences say so" {
+    let ds = differences_of("Jer")
+    let gaps = [d.to.clone() for d in ds if d.kind == "not_encoded"]
+    assert gaps == ["lxx"]
+    assert ds.len() == 3
+}
+
+test "a book without known differences lists none" {
+    assert differences_of("Ruth").len() == 0
+    assert differences_of("Mark").len() == 0
+}
